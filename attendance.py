@@ -1,86 +1,166 @@
-"""attendance.py - mark Present/Absent and work out attendance percentage."""
+"""attendance.py - MySQL-based attendance management."""
 
-import json
-import os
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_FILE = os.path.join(BASE_DIR, "data", "attendance.json")
-
-
-def load_attendance():
-    """Read all records. The file looks like {roll_no: {date: status}}."""
-    if not os.path.exists(DATA_FILE):
-        return {}
-    with open(DATA_FILE, "r", encoding="utf-8") as file:
-        try:
-            return json.load(file)
-        except json.JSONDecodeError:
-            return {}
-
-
-def save_all_attendance(data):
-    os.makedirs(os.path.dirname(DATA_FILE), exist_ok=True)
-    with open(DATA_FILE, "w", encoding="utf-8") as file:
-        json.dump(data, file, indent=4)
+from database.db import get_connection
 
 
 def save_day(day, statuses):
-    """Save one day for many students. statuses = {roll_no: 'Present'/'Absent'}."""
-    data = load_attendance()
-    for roll_no in statuses:
-        if roll_no not in data:
-            data[roll_no] = {}
-        data[roll_no][day] = statuses[roll_no]
-    save_all_attendance(data)
+    """Save attendance for multiple students on one day."""
+
+    conn = get_connection()
+
+    if conn is None:
+        return
+
+    cursor = conn.cursor()
+
+    try:
+        for roll_no, status in statuses.items():
+
+            cursor.execute(
+                "SELECT student_id FROM students WHERE roll_no = %s",
+                (roll_no,)
+            )
+
+            result = cursor.fetchone()
+
+            if result:
+                student_id = result[0]
+
+                cursor.execute("""
+                    INSERT INTO attendance
+                    (student_id, attendance_date, status)
+                    VALUES (%s, %s, %s)
+                    ON DUPLICATE KEY UPDATE status = %s
+                """, (student_id, day, status, status))
+
+        conn.commit()
+
+    except Exception as e:
+        conn.rollback()
+        print("Attendance error:", e)
+
+    finally:
+        cursor.close()
+        conn.close()
 
 
 def get_status(roll_no, day):
-    """'Present', 'Absent' or None if that day was not marked."""
-    return load_attendance().get(roll_no, {}).get(day)
+    """Return Present, Absent or None."""
+
+    conn = get_connection()
+
+    if conn is None:
+        return None
+
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        SELECT a.status
+        FROM attendance a
+        JOIN students s ON a.student_id = s.student_id
+        WHERE s.roll_no = %s AND a.attendance_date = %s
+    """, (roll_no, day))
+
+    result = cursor.fetchone()
+
+    cursor.close()
+    conn.close()
+
+    return result[0] if result else None
 
 
 def get_records(roll_no):
-    """All days of one student, newest first."""
-    records = load_attendance().get(roll_no, {})
-    days = sorted(records.keys(), reverse=True)
-    result = []
-    for day in days:
-        result.append((day, records[day]))
-    return result
+    """Return all attendance records, newest first."""
+
+    conn = get_connection()
+
+    if conn is None:
+        return []
+
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        SELECT a.attendance_date, a.status
+        FROM attendance a
+        JOIN students s ON a.student_id = s.student_id
+        WHERE s.roll_no = %s
+        ORDER BY a.attendance_date DESC
+    """, (roll_no,))
+
+    records = cursor.fetchall()
+
+    cursor.close()
+    conn.close()
+
+    return [(str(day), status) for day, status in records]
 
 
 def calculate_summary(roll_no):
-    """Present days, absent days, total days and attendance percentage."""
-    present = 0
-    absent = 0
-    for day, status in get_records(roll_no):
-        if status == "Present":
-            present += 1
-        else:
-            absent += 1
+    """Calculate attendance percentage."""
+
+    records = get_records(roll_no)
+
+    present = sum(1 for day, status in records if status == "Present")
+    absent = sum(1 for day, status in records if status == "Absent")
 
     total = present + absent
+
     percentage = None
+
     if total > 0:
         percentage = round(present / total * 100, 1)
-    return {"present": present, "absent": absent,
-            "total": total, "percentage": percentage}
+
+    return {
+        "present": present,
+        "absent": absent,
+        "total": total,
+        "percentage": percentage
+    }
 
 
 def today_summary(day):
-    """How many students were marked on this day, and how many were present."""
-    marked = 0
-    present = 0
-    for records in load_attendance().values():
-        if day in records:
-            marked += 1
-            if records[day] == "Present":
-                present += 1
-    return present, marked
+    """Return present and marked student counts for a date."""
+
+    conn = get_connection()
+
+    if conn is None:
+        return 0, 0
+
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        SELECT
+            SUM(status = 'Present'),
+            COUNT(*)
+        FROM attendance
+        WHERE attendance_date = %s
+    """, (day,))
+
+    result = cursor.fetchone()
+
+    cursor.close()
+    conn.close()
+
+    return (result[0] or 0), result[1]
 
 
 def delete_attendance(roll_no):
-    data = load_attendance()
-    if roll_no in data:
-        del data[roll_no]
-        save_all_attendance(data)
+    """Delete attendance records for a student."""
+
+    conn = get_connection()
+
+    if conn is None:
+        return
+
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        DELETE a FROM attendance a
+        JOIN students s ON a.student_id = s.student_id
+        WHERE s.roll_no = %s
+    """, (roll_no,))
+
+    conn.commit()
+
+    cursor.close()
+    conn.close()

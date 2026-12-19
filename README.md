@@ -16,7 +16,7 @@ StudentHub is a lightweight, web-based student management system built with Pyth
 - Python
 - Streamlit
 - HTML & CSS
-- JSON (Local Data Storage)
+- Mysql
 
 ## License
 
